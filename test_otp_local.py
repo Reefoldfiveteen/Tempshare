@@ -99,7 +99,7 @@ try:
         except Exception:
             time.sleep(0.1)
     status, url, body = req("GET", "/register")
-    assert status == 200 and body.index(b"<label>Email") < body.index(b"<label>Username") < body.index(b"<label>Password") < body.index(b"<label>Konfirmasi password") < body.index(b"<label>OTP") < body.index(b">Request<") < body.index(b">Daftar<")
+    assert status == 200 and body.index(b"<label>Email") < body.index(b"<label>Username") < body.index(b"<label>Password") < body.index(b"<label>Konfirmasi password") < body.index(b"<label>OTP") < body.index(b">Request<") < body.index(b">Daftar<") and b"passwordStatus" in body and b"Konfirmasi password cocok" in body
     status, url, body = req("POST", "/api/register/request-otp", {"email": "otp@example.com", "username": "otpuser", "password": "otp-password-123", "confirm_password": "otp-password-123"})
     assert status == 200 and json.loads(body).get("ok"), (status, body[:200])
     assert captured, "no OTP email captured"
@@ -113,8 +113,15 @@ try:
     req("POST", f"/api/uploads/{init['upload_id']}/chunks?offset=0", payload, {"Content-Type": "application/octet-stream"})
     status, _, body = req("POST", f"/api/uploads/{init['upload_id']}/complete")
     assert status == 200, body
+    share_path = json.loads(body)["share_path"]
     status, url, body = req("GET", "/")
-    assert status == 200 and b"File saya" in body and b"otp.txt" in body and b"Aktif" in body
+    assert status == 200 and b"File saya" in body and b"otp.txt" in body and b"Aktif" in body and b"preview" in body
+    status, url, body = req("GET", f"/preview/{init['upload_id']}")
+    assert status == 200 and body == payload
+    status, url, body = req("GET", share_path)
+    assert status == 200 and b"Preview file" in body
+    status, url, body = req("POST", share_path + "/preview", b"", {"Content-Type": "application/x-www-form-urlencoded"})
+    assert status == 200 and body == payload
     admin_jar = http.cookiejar.CookieJar()
     admin_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(admin_jar))
     def admin_req(method, path, body=None, headers=None):
@@ -130,7 +137,7 @@ try:
             return e.code, e.geturl(), e.read()
     form = urllib.parse.urlencode({"username": "admin", "password": admin_password, "next": "/"}).encode()
     status, url, body = admin_req("POST", "/login", form, {"Content-Type": "application/x-www-form-urlencoded"})
-    assert status == 200 and b"otpuser" in body and b"Waktu daftar" in body and b"WIB" in body and b"tersimpan hash" in body and b"Permanen" in body
+    assert status == 200 and b"otpuser" in body and b"Waktu daftar" in body and b"WIB" in body and b"tersimpan hash" in body and b"Permanen" in body and b"preview" in body
     csrf = re.search(rb'name="csrf" value="([^"]+)"', body).group(1).decode()
     form = urllib.parse.urlencode({"csrf": csrf, "duration": "permanent"}).encode()
     status, url, body = admin_req("POST", f"/admin/uploads/{init['upload_id']}/expiry", form, {"Content-Type": "application/x-www-form-urlencoded"})

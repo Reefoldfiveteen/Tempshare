@@ -34,6 +34,24 @@ UPLOAD_BYTES_PER_IP_HOUR = int(os.environ.get("TEMPSHARE_UPLOAD_BYTES_PER_IP_HOU
 INCOMPLETE_TTL_SECONDS = int(os.environ.get("TEMPSHARE_INCOMPLETE_TTL_SECONDS", "3600"))
 SESSION_TTL_SECONDS = int(os.environ.get("TEMPSHARE_SESSION_TTL_SECONDS", str(12 * 3600)))
 LOCK = threading.Lock()
+PREVIEW_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".csv": "text/plain; charset=utf-8",
+    ".json": "text/plain; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+}
 
 
 def now_ts():
@@ -481,6 +499,10 @@ def upload_status_label(row):
     return labels.get(row["status"], row["status"])
 
 
+def preview_mime(filename):
+    return PREVIEW_MIME.get(Path(filename or "").suffix.lower())
+
+
 def upload_expiry_label(row):
     if int(row["permanent"] or 0):
         return "Permanen"
@@ -720,6 +742,9 @@ class TempShareHandler(BaseHTTPRequestHandler):
             if not session:
                 return self.send_redirect("/login")
             return self.admin_page(session)
+        if path.startswith("/preview/"):
+            upload_id = unquote(path[len("/preview/"):]).strip("/")
+            return self.owner_preview(upload_id)
         if path.startswith("/d/"):
             token = unquote(path[3:]).strip("/")
             return self.download_page(token)
@@ -767,6 +792,9 @@ class TempShareHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/uploads/") and path.endswith("/complete"):
                 upload_id = path.split("/")[3]
                 return self.api_complete(upload_id)
+            if path.startswith("/d/") and path.endswith("/preview"):
+                token = unquote(path[3:-8]).strip("/")
+                return self.preview_file(token)
             if path.startswith("/d/") and path.endswith("/download"):
                 token = unquote(path[3:-9]).strip("/")
                 return self.download_file(token)
@@ -968,6 +996,8 @@ class TempShareHandler(BaseHTTPRequestHandler):
             if row["status"] == "uploading":
                 progress = f"<br><span class=\"small\">{format_bytes(row['received'])} / {format_bytes(row['size'])}</span>"
             share = f'<a href="/d/{quote(row["token"])}">link</a>' if row["status"] == "ready" else "-"
+            if row["status"] == "ready" and preview_mime(row["filename"]):
+                share += f'<br><a href="/preview/{quote(row["upload_id"])}" target="_blank">preview</a>'
             owner = row["owner_email"] or "-"
             access = "login" if int(row["login_required"] or 0) else "publik"
             if row["status"] == "ready":
@@ -1316,6 +1346,9 @@ class TempShareHandler(BaseHTTPRequestHandler):
         password_field = ""
         if row["password_hash"]:
             password_field = '<label>Password<input type="password" name="password" autocomplete="current-password" required></label>'
+        preview_button = ""
+        if preview_mime(row["filename"]):
+            preview_button = f'<button class="secondary" type="submit" formaction="/d/{quote(token)}/preview" formtarget="_blank">Preview file</button>'
         body = f"""
         <main class="card">
           <p class="eyebrow">TempShare</p>
@@ -1324,11 +1357,106 @@ class TempShareHandler(BaseHTTPRequestHandler):
           <form method="post" action="/d/{quote(token)}/download">
             {password_field}
             <button type="submit">Download file</button>
+            {preview_button}
           </form>
-          <p class="small">File dikirim sebagai attachment. Jangan buka file dari sumber yang tidak kamu percaya.</p>
+          <p class="small">Preview tersedia untuk gambar, teks, PDF, audio, dan video tertentu. Jangan buka file dari sumber yang tidak kamu percaya.</p>
         </main>
         """
         return self.send_html(200, page_html("Download file", body))
+
+    def serve_preview(self, row):
+        mime = preview_mime(row["filename"])
+        if not mime:
+            return self.send_html(415, simple_html("Preview tidak tersedia", "Tipe file ini tidak bisa dipreview di browser. Gunakan tombol download."))
+        file_path = FILES_DIR / row["storage_name"]
+        if not file_path.exists():
+            return self.send_html(410, simple_html("File tidak tersedia", "File sudah tidak ada di server."))
+        size = file_path.stat().st_size
+        start = 0
+        end = size - 1
+        status = 200
+        range_header = self.headers.get("Range", "")
+        if range_header.startswith("bytes="):
+            range_value = range_header[6:].split(",", 1)[0].strip()
+            start_text, _, end_text = range_value.partition("-")
+            try:
+                if start_text:
+                    start = int(start_text)
+                    end = int(end_text) if end_text else size - 1
+                elif end_text:
+                    suffix = int(end_text)
+                    start = max(0, size - suffix)
+                    end = size - 1
+                else:
+                    raise ValueError
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_security_headers()
+                self.end_headers()
+                return
+            if start < 0 or end < start or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_security_headers()
+                self.end_headers()
+                return
+            end = min(end, size - 1)
+            status = 206
+        length = end - start + 1 if size else 0
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(row['filename'])}")
+        self.send_security_headers()
+        self.end_headers()
+        try:
+            with open(file_path, "rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def preview_file(self, token):
+        form = self.read_form()
+        row = self.get_ready_upload(token)
+        if not row:
+            return self.send_html(410, simple_html("Link tidak tersedia", "Link sudah kedaluwarsa, mencapai batas download, atau file sudah dihapus."))
+        if int(row["login_required"] or 0) and not current_actor(self):
+            return self.send_html(401, login_required_html(token))
+        if row["password_hash"]:
+            supplied = form.get("password", "")
+            actual = password_hash(supplied, row["password_salt"]) if supplied else ""
+            if not hmac.compare_digest(actual, row["password_hash"]):
+                return self.send_html(403, simple_html("Password salah", "Password untuk file ini tidak cocok."))
+        return self.serve_preview(row)
+
+    def owner_preview(self, upload_id):
+        actor = current_actor(self)
+        if not actor:
+            return self.send_redirect("/login")
+        cleanup()
+        with db_connect() as conn:
+            row = conn.execute("SELECT * FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
+        if not row or row["status"] != "ready":
+            return self.send_html(410, simple_html("File tidak tersedia", "File sudah kedaluwarsa, mencapai batas download, atau sudah dihapus."))
+        if not int(row["permanent"] or 0) and int(row["expires_at"]) <= now_ts():
+            return self.send_html(410, simple_html("File tidak tersedia", "File sudah kedaluwarsa."))
+        if int(row["max_downloads"]) > 0 and int(row["download_count"]) >= int(row["max_downloads"]):
+            return self.send_html(410, simple_html("File tidak tersedia", "File sudah mencapai batas download."))
+        owners = {v for v in (actor.get("email"), actor.get("username"), actor.get("label")) if v}
+        if actor["kind"] != "admin" and row["owner_email"] not in owners:
+            return self.send_html(403, simple_html("Tidak punya akses", "Kamu hanya bisa preview file milikmu sendiri."))
+        return self.serve_preview(row)
 
     def download_file(self, token):
         form = self.read_form()
@@ -1443,6 +1571,7 @@ body {{ margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans
 h2 {{ margin:26px 0 10px; font-size:20px; }}
 .notice {{ border:1px solid var(--line); border-radius:12px; padding:12px 14px; background:rgba(37,99,235,.08); }}
 .danger-text {{ color:var(--danger); }}
+.success-text {{ color:#86efac; }}
 .actions {{ display:flex; gap:10px; flex-wrap:wrap; margin:18px 0; }}
 .inline-form {{ display:inline; }}
 .inline-btn {{ width:auto; padding:10px 14px; }}
@@ -1526,7 +1655,7 @@ def register_html(error="", success="", email="", username=""):
         <label>Email<input id="email" type="email" name="email" autocomplete="email" value="{html.escape(email)}" required></label>
         <label>Username<input id="username" name="username" autocomplete="username" value="{html.escape(username)}" minlength="3" maxlength="32" required></label>
         <label>Password<input id="password" type="password" name="password" autocomplete="new-password" minlength="10" required><span class="field-help">Minimal 10 karakter.</span></label>
-        <label>Konfirmasi password<input id="confirmPassword" type="password" name="confirm_password" autocomplete="new-password" minlength="10" required></label>
+        <label>Konfirmasi password<input id="confirmPassword" type="password" name="confirm_password" autocomplete="new-password" minlength="10" required><span id="passwordStatus" class="field-help" role="status"></span></label>
         <label>OTP
           <span class="otp-row">
             <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
@@ -1534,13 +1663,50 @@ def register_html(error="", success="", email="", username=""):
           </span>
         </label>
         <p id="otpStatus" class="small" role="status"></p>
-        <button type="submit">Daftar</button>
+        <button id="registerBtn" type="submit">Daftar</button>
       </form>
       <p class="small">Sudah punya akun? <a href="/login">Login</a></p>
     </main>
     <script>
       const requestBtn = document.getElementById('requestOtp');
       const statusEl = document.getElementById('otpStatus');
+      const registerForm = document.getElementById('registerForm');
+      const passwordInput = document.getElementById('password');
+      const confirmInput = document.getElementById('confirmPassword');
+      const passwordStatus = document.getElementById('passwordStatus');
+      const registerBtn = document.getElementById('registerBtn');
+      function checkPasswords() {{
+        const password = passwordInput.value;
+        const confirmPassword = confirmInput.value;
+        let message = '';
+        let ok = false;
+        if (!password && !confirmPassword) {{
+          message = '';
+        }} else if (password.length < 10) {{
+          message = 'Password minimal 10 karakter.';
+        }} else if (!confirmPassword) {{
+          message = 'Ketik ulang password untuk konfirmasi.';
+        }} else if (password !== confirmPassword) {{
+          message = 'Konfirmasi password masih berbeda.';
+        }} else {{
+          message = 'Konfirmasi password cocok.';
+          ok = true;
+        }}
+        passwordStatus.textContent = message;
+        passwordStatus.className = ok ? 'field-help success-text' : 'field-help danger-text';
+        confirmInput.setCustomValidity(ok || !confirmPassword ? '' : 'Konfirmasi password tidak sama.');
+        registerBtn.disabled = !ok;
+        return ok;
+      }}
+      passwordInput.addEventListener('input', checkPasswords);
+      confirmInput.addEventListener('input', checkPasswords);
+      registerForm.addEventListener('submit', (event) => {{
+        if (!checkPasswords()) {{
+          event.preventDefault();
+          confirmInput.focus();
+        }}
+      }});
+      checkPasswords();
       requestBtn.addEventListener('click', async () => {{
         const email = document.getElementById('email').value.trim();
         const username = document.getElementById('username').value.trim();
@@ -1625,6 +1791,8 @@ def index_html(actor, files=None):
     for row in files:
         downloads = f"{int(row['download_count'])}/{'∞' if int(row['max_downloads']) == 0 else int(row['max_downloads'])}"
         link = f'<a href="/d/{quote(row["token"])}">link</a>' if row["status"] == "ready" else "-"
+        if row["status"] == "ready" and preview_mime(row["filename"]):
+            link += f'<br><a href="/preview/{quote(row["upload_id"])}" target="_blank">preview</a>'
         delete_action = ""
         if row["status"] in ("ready", "uploading"):
             delete_action = f'<form method="post" action="/my/files/{quote(row["upload_id"])}/delete" class="inline-form"><input type="hidden" name="csrf" value="{csrf}"><button class="danger inline-btn" type="submit">Hapus</button></form>'
