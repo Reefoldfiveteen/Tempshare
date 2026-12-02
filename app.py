@@ -525,6 +525,21 @@ def user_files(actor):
         ).fetchall()
 
 
+def public_base_url(handler):
+    host = handler.headers.get("Host", "").strip()
+    if not host:
+        return ""
+    proto = handler.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+    if proto not in ("http", "https"):
+        proto = "https" if handler.headers.get("CF-Connecting-IP") else "http"
+    return f"{proto}://{host}"
+
+
+def share_url(base_url, token):
+    path = f"/d/{quote(token)}"
+    return f"{base_url}{path}" if base_url else path
+
+
 def safe_next(value):
     value = value or "/"
     if value.startswith("/") and not value.startswith("//") and "\n" not in value and "\r" not in value:
@@ -709,7 +724,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             actor = current_actor(self)
             if not actor:
                 return self.send_html(200, landing_html())
-            return self.send_html(200, index_html(actor, user_files(actor)))
+            return self.send_html(200, index_html(actor, user_files(actor), public_base_url(self)))
         if path == "/healthz":
             return self.send_json(200, {"ok": True})
         if path == "/robots.txt":
@@ -741,7 +756,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             session = get_admin_session(self)
             if not session:
                 return self.send_redirect("/login")
-            return self.admin_page(session)
+            return self.admin_page(session, base_url=public_base_url(self))
         if path.startswith("/preview/"):
             upload_id = unquote(path[len("/preview/"):]).strip("/")
             return self.owner_preview(upload_id)
@@ -976,7 +991,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
                     conn.execute("DELETE FROM user_sessions WHERE user_id=?", (uid,))
         return self.send_redirect("/admin")
 
-    def admin_page(self, session, message=""):
+    def admin_page(self, session, message="", base_url=""):
         cleanup()
         ts = now_ts()
         with db_connect() as conn:
@@ -1000,7 +1015,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             if row["status"] == "ready":
                 copy_button = f'<button class="copy-btn" type="button" data-copy-link="/d/{quote(row["token"])}" aria-label="Salin link download" title="Salin link download"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>'
                 file_actions = f'<div class="file-actions"><a href="/d/{quote(row["token"])}">Download</a> {copy_button}</div>'
-            share = f'<a href="/d/{quote(row["token"])}">Download</a> {copy_button}' if row["status"] == "ready" else "-"
+            share = f'<a class="share-url" href="/d/{quote(row["token"])}">{html.escape(share_url(base_url, row["token"]))}</a> {copy_button}' if row["status"] == "ready" else "-"
             owner = row["owner_email"] or "-"
             access = "login" if int(row["login_required"] or 0) else "publik"
             if row["status"] == "ready":
@@ -1627,6 +1642,7 @@ input.is-invalid {{ border-color:var(--danger) !important; box-shadow:0 0 0 3px 
 .copy-btn {{ width:32px; height:32px; min-height:32px; padding:6px; margin-left:6px; vertical-align:middle; display:inline-flex; align-items:center; justify-content:center; }}
 .copy-btn svg {{ width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
 .copy-btn.copied {{ background:#14532d; }}
+.share-url {{ word-break:break-all; font-size:13px; }}
 .reset-form {{ display:flex; gap:6px; margin-top:8px; }}
 .reset-form input {{ min-width:130px; }}
 .reset-form button {{ width:auto; white-space:nowrap; }}
@@ -1836,7 +1852,7 @@ def simple_html(title, message):
     return page_html(title, body)
 
 
-def index_html(actor, files=None):
+def index_html(actor, files=None, base_url=""):
     csrf = html.escape(actor["csrf"])
     admin_link = '<p class="small"><a href="/admin">Buka admin panel</a></p>' if actor["kind"] == "admin" else ""
     files = files or []
@@ -1846,7 +1862,7 @@ def index_html(actor, files=None):
         copy_button = ""
         if row["status"] == "ready":
             copy_button = f'<button class="copy-btn" type="button" data-copy-link="/d/{quote(row["token"])}" aria-label="Salin link download" title="Salin link download"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>'
-        link = f'<a href="/d/{quote(row["token"])}">Download</a> {copy_button}' if row["status"] == "ready" else "-"
+        link = f'<a class="share-url" href="/d/{quote(row["token"])}">{html.escape(share_url(base_url, row["token"]))}</a> {copy_button}' if row["status"] == "ready" else "-"
         file_actions = ""
         if row["status"] == "ready":
             file_actions = f'<div class="file-actions"><a href="/d/{quote(row["token"])}">Download</a> {copy_button}</div>'

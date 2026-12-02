@@ -115,7 +115,7 @@ try:
     assert status == 200, body
     share_path = json.loads(body)["share_path"]
     status, url, body = req("GET", "/")
-    assert status == 200 and b"File saya" in body and b"otp.txt" in body and b"Aktif" in body and b">Download<" in body and b"data-copy-link" in body
+    assert status == 200 and b"File saya" in body and b"otp.txt" in body and b"Aktif" in body and b">Download<" in body and b"data-copy-link" in body and b"http://127.0.0.1:18091/d/" in body
     status, url, body = req("GET", f"/preview/{init['upload_id']}")
     assert status == 200 and body == payload
     status, url, body = req("GET", share_path)
