@@ -1599,6 +1599,11 @@ button:hover {{ filter:brightness(1.05); }}
 .otp-row input {{ margin-top:0; letter-spacing:.18em; text-align:center; }}
 .otp-row button {{ width:auto; min-width:118px; padding:0 18px; }}
 .field-help {{ display:block; margin-top:6px; color:var(--muted); font-size:13px; font-weight:500; }}
+input.is-valid {{ border-color:#22c55e !important; box-shadow:0 0 0 3px rgba(34,197,94,.18); }}
+input.is-invalid {{ border-color:var(--danger) !important; box-shadow:0 0 0 3px rgba(248,113,113,.18); }}
+.password-status {{ min-height:20px; }}
+.password-status.valid {{ color:#86efac; }}
+.password-status.invalid {{ color:var(--danger); }}
 .reset-form {{ display:flex; gap:6px; margin-top:8px; }}
 .reset-form input {{ min-width:130px; }}
 .reset-form button {{ width:auto; white-space:nowrap; }}
@@ -1675,27 +1680,38 @@ def register_html(error="", success="", email="", username=""):
       const confirmInput = document.getElementById('confirmPassword');
       const passwordStatus = document.getElementById('passwordStatus');
       const registerBtn = document.getElementById('registerBtn');
+      let otpCooldown = false;
       function checkPasswords() {{
         const password = passwordInput.value;
         const confirmPassword = confirmInput.value;
         let message = '';
         let ok = false;
+        let state = 'idle';
         if (!password && !confirmPassword) {{
           message = '';
         }} else if (password.length < 10) {{
-          message = 'Password minimal 10 karakter.';
+          message = '✕ Password minimal 10 karakter.';
+          state = 'invalid';
         }} else if (!confirmPassword) {{
           message = 'Ketik ulang password untuk konfirmasi.';
+          state = 'idle';
         }} else if (password !== confirmPassword) {{
-          message = 'Konfirmasi password masih berbeda.';
+          message = '✕ Konfirmasi password masih berbeda.';
+          state = 'invalid';
         }} else {{
-          message = 'Konfirmasi password cocok.';
+          message = '✓ Konfirmasi password cocok.';
           ok = true;
+          state = 'valid';
         }}
         passwordStatus.textContent = message;
-        passwordStatus.className = ok ? 'field-help success-text' : 'field-help danger-text';
+        passwordStatus.className = `field-help password-status ${{state}}`;
+        passwordInput.classList.toggle('is-invalid', Boolean(password) && password.length < 10);
+        passwordInput.classList.toggle('is-valid', ok);
+        confirmInput.classList.toggle('is-invalid', state === 'invalid' && Boolean(confirmPassword));
+        confirmInput.classList.toggle('is-valid', ok);
         confirmInput.setCustomValidity(ok || !confirmPassword ? '' : 'Konfirmasi password tidak sama.');
         registerBtn.disabled = !ok;
+        requestBtn.disabled = !ok || otpCooldown;
         return ok;
       }}
       passwordInput.addEventListener('input', checkPasswords);
@@ -1716,11 +1732,12 @@ def register_html(error="", success="", email="", username=""):
           statusEl.textContent = 'Isi Email, Username, dan Password minimal 10 karakter dulu.';
           return;
         }}
-        if (password !== confirmPassword) {{
-          statusEl.textContent = 'Konfirmasi password tidak sama.';
+        if (!checkPasswords()) {{
+          statusEl.textContent = 'Perbaiki password dan konfirmasi password dulu.';
           document.getElementById('confirmPassword').focus();
           return;
         }}
+        otpCooldown = true;
         requestBtn.disabled = true;
         statusEl.textContent = 'Mengirim OTP...';
         try {{
@@ -1737,12 +1754,13 @@ def register_html(error="", success="", email="", username=""):
           requestBtn.textContent = `Request (${{wait}})`;
           const timer = setInterval(() => {{
             wait -= 1;
-            if (wait <= 0) {{ clearInterval(timer); requestBtn.disabled = false; requestBtn.textContent = 'Request'; }}
+            if (wait <= 0) {{ clearInterval(timer); otpCooldown = false; requestBtn.textContent = 'Request'; checkPasswords(); }}
             else requestBtn.textContent = `Request (${{wait}})`;
           }}, 1000);
         }} catch (err) {{
           statusEl.textContent = err.message;
-          requestBtn.disabled = false;
+          otpCooldown = false;
+          checkPasswords();
         }}
       }});
     </script>

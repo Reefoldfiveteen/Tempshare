@@ -99,7 +99,7 @@ try:
         except Exception:
             time.sleep(0.1)
     status, url, body = req("GET", "/register")
-    assert status == 200 and body.index(b"<label>Email") < body.index(b"<label>Username") < body.index(b"<label>Password") < body.index(b"<label>Konfirmasi password") < body.index(b"<label>OTP") < body.index(b">Request<") < body.index(b">Daftar<") and b"passwordStatus" in body and b"Konfirmasi password cocok" in body
+    assert status == 200 and body.index(b"<label>Email") < body.index(b"<label>Username") < body.index(b"<label>Password") < body.index(b"<label>Konfirmasi password") < body.index(b"<label>OTP") < body.index(b">Request<") < body.index(b">Daftar<") and b"passwordStatus" in body and b"Konfirmasi password cocok" in body and b"is-valid" in body and b"password-status" in body
     status, url, body = req("POST", "/api/register/request-otp", {"email": "otp@example.com", "username": "otpuser", "password": "otp-password-123", "confirm_password": "otp-password-123"})
     assert status == 200 and json.loads(body).get("ok"), (status, body[:200])
     assert captured, "no OTP email captured"
