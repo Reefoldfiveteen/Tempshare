@@ -189,6 +189,12 @@ def init_db():
             conn.execute("ALTER TABLE uploads ADD COLUMN owner_email TEXT")
         if "login_required" not in upload_columns:
             conn.execute("ALTER TABLE uploads ADD COLUMN login_required INTEGER NOT NULL DEFAULT 0")
+        if "permanent" not in upload_columns:
+            conn.execute("ALTER TABLE uploads ADD COLUMN permanent INTEGER NOT NULL DEFAULT 0")
+        if "deleted_at" not in upload_columns:
+            conn.execute("ALTER TABLE uploads ADD COLUMN deleted_at INTEGER")
+        if "deleted_reason" not in upload_columns:
+            conn.execute("ALTER TABLE uploads ADD COLUMN deleted_reason TEXT")
 
 
 def delete_upload_files(row):
@@ -203,6 +209,15 @@ def delete_upload_files(row):
         pass
 
 
+def mark_upload_gone(conn, row, status, reason, ts=None):
+    ts = ts or now_ts()
+    delete_upload_files(row)
+    conn.execute(
+        "UPDATE uploads SET status=?, storage_name=NULL, deleted_at=?, deleted_reason=?, updated_at=? WHERE upload_id=?",
+        (status, ts, reason, ts, row["upload_id"]),
+    )
+
+
 def cleanup():
     ts = now_ts()
     with LOCK:
@@ -210,15 +225,19 @@ def cleanup():
             rows = conn.execute(
                 """
                 SELECT * FROM uploads
-                WHERE expires_at <= ?
+                WHERE (status='ready' AND permanent=0 AND expires_at <= ?)
                    OR (status='uploading' AND updated_at <= ?)
                    OR (status='ready' AND max_downloads > 0 AND download_count >= max_downloads)
                 """,
                 (ts, ts - INCOMPLETE_TTL_SECONDS),
             ).fetchall()
             for row in rows:
-                delete_upload_files(row)
-                conn.execute("DELETE FROM uploads WHERE upload_id=?", (row["upload_id"],))
+                if row["status"] == "ready" and int(row["max_downloads"]) > 0 and int(row["download_count"]) >= int(row["max_downloads"]):
+                    mark_upload_gone(conn, row, "maxed", "max_downloads", ts)
+                elif row["status"] == "uploading":
+                    mark_upload_gone(conn, row, "expired", "incomplete_expired", ts)
+                else:
+                    mark_upload_gone(conn, row, "expired", "expired", ts)
             conn.execute("DELETE FROM rate_events WHERE ts < ?", (ts - 86400,))
 
 
@@ -233,7 +252,7 @@ def cleanup_loop():
 
 def storage_used(conn, ts):
     row = conn.execute(
-        "SELECT COALESCE(SUM(size),0) AS total FROM uploads WHERE status IN ('uploading','ready') AND expires_at > ?",
+        "SELECT COALESCE(SUM(size),0) AS total FROM uploads WHERE status IN ('uploading','ready') AND (permanent=1 OR expires_at > ?)",
         (ts,),
     ).fetchone()
     return int(row["total"])
@@ -442,11 +461,46 @@ def clear_user_cookie_header(handler):
 def current_actor(handler):
     admin = get_admin_session(handler)
     if admin:
-        return {"kind": "admin", "label": admin["username"], "csrf": admin["csrf_token"], "session": admin}
+        return {"kind": "admin", "label": admin["username"], "email": admin["username"], "username": admin["username"], "csrf": admin["csrf_token"], "session": admin}
     user = get_user_session(handler)
     if user:
-        return {"kind": "user", "label": user["username"] or user["email"], "csrf": user["csrf_token"], "session": user}
+        return {"kind": "user", "label": user["username"] or user["email"], "email": user["email"], "username": user["username"], "csrf": user["csrf_token"], "session": user}
     return None
+
+
+def upload_status_label(row):
+    if row["status"] == "ready" and int(row["permanent"] or 0):
+        return "Permanen"
+    labels = {
+        "ready": "Aktif",
+        "uploading": "Upload berjalan",
+        "expired": "Expired",
+        "deleted": "Dihapus",
+        "maxed": "Batas download habis",
+    }
+    return labels.get(row["status"], row["status"])
+
+
+def upload_expiry_label(row):
+    if int(row["permanent"] or 0):
+        return "Permanen"
+    return format_wib(row["expires_at"])
+
+
+def user_files(actor):
+    cleanup()
+    owners = []
+    for value in (actor.get("email"), actor.get("username"), actor.get("label")):
+        if value and value not in owners:
+            owners.append(value)
+    if not owners:
+        return []
+    placeholders = ",".join("?" for _ in owners)
+    with db_connect() as conn:
+        return conn.execute(
+            f"SELECT * FROM uploads WHERE owner_email IN ({placeholders}) ORDER BY created_at DESC LIMIT 100",
+            tuple(owners),
+        ).fetchall()
 
 
 def safe_next(value):
@@ -633,7 +687,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             actor = current_actor(self)
             if not actor:
                 return self.send_html(200, landing_html())
-            return self.send_html(200, index_html(actor))
+            return self.send_html(200, index_html(actor, user_files(actor)))
         if path == "/healthz":
             return self.send_json(200, {"ok": True})
         if path == "/robots.txt":
@@ -690,6 +744,12 @@ class TempShareHandler(BaseHTTPRequestHandler):
                 return self.admin_cleanup()
             if path == "/admin/change-password":
                 return self.admin_change_password()
+            if path.startswith("/my/files/") and path.endswith("/delete"):
+                upload_id = unquote(path[len("/my/files/"):-len("/delete")]).strip("/")
+                return self.my_delete_file(upload_id)
+            if path.startswith("/admin/uploads/") and path.endswith("/expiry"):
+                upload_id = unquote(path[len("/admin/uploads/"):-len("/expiry")]).strip("/")
+                return self.admin_set_expiry(upload_id)
             if path.startswith("/admin/delete/"):
                 upload_id = unquote(path[len("/admin/delete/"):]).strip("/")
                 return self.admin_delete(upload_id)
@@ -902,7 +962,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
         rows_html = []
         for row in rows:
             created = format_wib(row["created_at"])
-            expires = format_wib(row["expires_at"])
+            expires = upload_expiry_label(row)
             downloads = f"{int(row['download_count'])}/{'∞' if int(row['max_downloads']) == 0 else int(row['max_downloads'])}"
             progress = ""
             if row["status"] == "uploading":
@@ -910,22 +970,44 @@ class TempShareHandler(BaseHTTPRequestHandler):
             share = f'<a href="/d/{quote(row["token"])}">link</a>' if row["status"] == "ready" else "-"
             owner = row["owner_email"] or "-"
             access = "login" if int(row["login_required"] or 0) else "publik"
+            if row["status"] == "ready":
+                expiry_action = f"""
+                    <form method="post" action="/admin/uploads/{quote(row['upload_id'])}/expiry" class="expiry-form">
+                      <input type="hidden" name="csrf" value="{csrf}">
+                      <select name="duration" aria-label="Durasi file">
+                        <option value="1">1 jam</option>
+                        <option value="24">24 jam</option>
+                        <option value="72">3 hari</option>
+                        <option value="168">7 hari</option>
+                        <option value="permanent">Permanen</option>
+                      </select>
+                      <button class="inline-btn" type="submit">Ubah</button>
+                    </form>
+                    <form method="post" action="/admin/delete/{quote(row['upload_id'])}" class="inline-form">
+                      <input type="hidden" name="csrf" value="{csrf}">
+                      <button class="danger inline-btn" type="submit">Hapus</button>
+                    </form>
+                """
+            elif row["status"] == "uploading":
+                expiry_action = f"""
+                    <form method="post" action="/admin/delete/{quote(row['upload_id'])}" class="inline-form">
+                      <input type="hidden" name="csrf" value="{csrf}">
+                      <button class="danger inline-btn" type="submit">Hapus</button>
+                    </form>
+                """
+            else:
+                expiry_action = '<span class="small">history</span>'
             rows_html.append(
                 f"""
                 <tr>
                   <td>{html.escape(row['filename'])}{progress}</td>
                   <td>{html.escape(owner)}<br><span class="small">{access}</span></td>
                   <td>{format_bytes(row['size'])}</td>
-                  <td>{html.escape(row['status'])}</td>
+                  <td>{html.escape(upload_status_label(row))}</td>
                   <td>{downloads}</td>
                   <td>{html.escape(created)}<br><span class="small">exp {html.escape(expires)}</span></td>
                   <td>{share}</td>
-                  <td>
-                    <form method="post" action="/admin/delete/{quote(row['upload_id'])}" class="inline-form">
-                      <input type="hidden" name="csrf" value="{csrf}">
-                      <button class="danger inline-btn" type="submit">Hapus</button>
-                    </form>
-                  </td>
+                  <td>{expiry_action}</td>
                 </tr>
                 """
             )
@@ -992,6 +1074,50 @@ class TempShareHandler(BaseHTTPRequestHandler):
         """
         return self.send_html(200, page_html("Admin panel", body))
 
+    def my_delete_file(self, upload_id):
+        actor = current_actor(self)
+        if not actor:
+            return self.send_redirect("/login")
+        form = self.read_form()
+        if not csrf_ok(actor["session"], form):
+            return self.send_html(403, simple_html("Sesi tidak valid", "Token keamanan tidak cocok. Muat ulang halaman lalu coba lagi."))
+        owners = {v for v in (actor.get("email"), actor.get("username"), actor.get("label")) if v}
+        with LOCK:
+            with db_connect() as conn:
+                row = conn.execute("SELECT * FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
+                if row and row["owner_email"] in owners and row["status"] in ("ready", "uploading"):
+                    mark_upload_gone(conn, row, "deleted", "user_delete")
+        return self.send_redirect("/")
+
+    def admin_set_expiry(self, upload_id):
+        session = get_admin_session(self)
+        if not session:
+            return self.send_redirect("/login")
+        form = self.read_form()
+        if not csrf_ok(session, form):
+            return self.send_html(403, simple_html("Sesi tidak valid", "Token keamanan tidak cocok. Muat ulang halaman admin lalu coba lagi."))
+        duration = form.get("duration", "")
+        ts = now_ts()
+        with LOCK:
+            with db_connect() as conn:
+                row = conn.execute("SELECT * FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
+                if not row or row["status"] != "ready" or not row["storage_name"]:
+                    return self.send_html(410, simple_html("File tidak aktif", "Durasi hanya bisa diubah untuk file yang masih aktif."))
+                if duration == "permanent":
+                    conn.execute("UPDATE uploads SET permanent=1, updated_at=? WHERE upload_id=?", (ts, upload_id))
+                else:
+                    try:
+                        hours = int(duration)
+                    except ValueError:
+                        return self.send_html(400, simple_html("Durasi tidak valid", "Pilih durasi yang tersedia."))
+                    if hours not in (1, 24, 72, 168):
+                        return self.send_html(400, simple_html("Durasi tidak valid", "Pilih durasi yang tersedia."))
+                    conn.execute(
+                        "UPDATE uploads SET permanent=0, expires_at=?, updated_at=? WHERE upload_id=?",
+                        (ts + hours * 3600, ts, upload_id),
+                    )
+        return self.send_redirect("/admin")
+
     def admin_delete(self, upload_id):
         session = get_admin_session(self)
         if not session:
@@ -1002,9 +1128,8 @@ class TempShareHandler(BaseHTTPRequestHandler):
         with LOCK:
             with db_connect() as conn:
                 row = conn.execute("SELECT * FROM uploads WHERE upload_id=?", (upload_id,)).fetchone()
-                if row:
-                    delete_upload_files(row)
-                    conn.execute("DELETE FROM uploads WHERE upload_id=?", (upload_id,))
+                if row and row["status"] in ("ready", "uploading"):
+                    mark_upload_gone(conn, row, "deleted", "admin_delete")
         return self.send_redirect("/admin")
 
     def admin_cleanup(self):
@@ -1055,7 +1180,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             return self.send_json(401, {"error": "Login dulu untuk upload."})
         public_link = bool(data.get("public_link"))
         login_required = 0 if public_link else 1
-        owner_email = actor["label"]
+        owner_email = actor.get("email") or actor["label"]
         if size <= 0:
             return self.send_json(400, {"error": "File kosong tidak bisa diupload."})
         if size > MAX_FILE_BYTES:
@@ -1129,8 +1254,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
                 if not row or row["status"] != "uploading":
                     return self.send_json(404, {"error": "Sesi upload tidak ditemukan."})
                 if row["expires_at"] <= ts:
-                    delete_upload_files(row)
-                    conn.execute("DELETE FROM uploads WHERE upload_id=?", (upload_id,))
+                    mark_upload_gone(conn, row, "expired", "expired", ts)
                     return self.send_json(410, {"error": "Sesi upload kedaluwarsa."})
                 if offset != int(row["received"]):
                     return self.send_json(409, {"error": "Offset chunk tidak cocok.", "received": int(row["received"])})
@@ -1175,7 +1299,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             row = conn.execute("SELECT * FROM uploads WHERE token=?", (token,)).fetchone()
         if not row or row["status"] != "ready":
             return None
-        if int(row["expires_at"]) <= now_ts():
+        if not int(row["permanent"] or 0) and int(row["expires_at"]) <= now_ts():
             return None
         if int(row["max_downloads"]) > 0 and int(row["download_count"]) >= int(row["max_downloads"]):
             return None
@@ -1187,8 +1311,8 @@ class TempShareHandler(BaseHTTPRequestHandler):
             return self.send_html(410, simple_html("Link tidak tersedia", "Link sudah kedaluwarsa, mencapai batas download, atau file sudah dihapus."))
         if int(row["login_required"] or 0) and not current_actor(self):
             return self.send_html(401, login_required_html(token))
-        remaining = "tanpa batas sampai kedaluwarsa" if int(row["max_downloads"]) == 0 else str(max(0, int(row["max_downloads"]) - int(row["download_count"])))
-        expires = time.strftime("%d %b %Y %H:%M UTC", time.gmtime(int(row["expires_at"])))
+        remaining = "tanpa batas" if int(row["max_downloads"]) == 0 else str(max(0, int(row["max_downloads"]) - int(row["download_count"])))
+        expires = upload_expiry_label(row)
         password_field = ""
         if row["password_hash"]:
             password_field = '<label>Password<input type="password" name="password" autocomplete="current-password" required></label>'
@@ -1225,7 +1349,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
                 cur = conn.execute(
                     """
                     UPDATE uploads SET download_count=download_count+1, updated_at=?
-                    WHERE token=? AND status='ready' AND expires_at>?
+                    WHERE token=? AND status='ready' AND (permanent=1 OR expires_at>?)
                       AND (max_downloads=0 OR download_count<max_downloads)
                     """,
                     (ts, token, ts),
@@ -1258,8 +1382,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
                     with db_connect() as conn:
                         row2 = conn.execute("SELECT * FROM uploads WHERE token=?", (token,)).fetchone()
                         if row2:
-                            delete_upload_files(row2)
-                            conn.execute("DELETE FROM uploads WHERE token=?", (token,))
+                            mark_upload_gone(conn, row2, "maxed", "max_downloads")
 
     def find_by_delete_token(self, token):
         digest = sha256_hex(token)
@@ -1274,6 +1397,8 @@ class TempShareHandler(BaseHTTPRequestHandler):
         row = self.find_by_delete_token(token)
         if not row:
             return self.send_html(404, simple_html("Link hapus tidak valid", "File mungkin sudah dihapus atau link hapus salah."))
+        if row["status"] not in ("ready", "uploading"):
+            return self.send_html(410, simple_html("File sudah tidak aktif", "File ini sudah kedaluwarsa, mencapai batas download, atau sudah dihapus."))
         body = f"""
         <main class="card">
           <p class="eyebrow">TempShare</p>
@@ -1293,9 +1418,8 @@ class TempShareHandler(BaseHTTPRequestHandler):
         with LOCK:
             with db_connect() as conn:
                 fresh = conn.execute("SELECT * FROM uploads WHERE upload_id=?", (row["upload_id"],)).fetchone()
-                if fresh:
-                    delete_upload_files(fresh)
-                    conn.execute("DELETE FROM uploads WHERE upload_id=?", (row["upload_id"],))
+                if fresh and fresh["status"] in ("ready", "uploading"):
+                    mark_upload_gone(conn, fresh, "deleted", "user_delete")
         return self.send_html(200, simple_html("File dihapus", "File dan link downloadnya sudah dihapus dari TempShare."))
 
 
@@ -1349,6 +1473,9 @@ button:hover {{ filter:brightness(1.05); }}
 .reset-form {{ display:flex; gap:6px; margin-top:8px; }}
 .reset-form input {{ min-width:130px; }}
 .reset-form button {{ width:auto; white-space:nowrap; }}
+.expiry-form {{ display:flex; gap:6px; margin-bottom:8px; }}
+.expiry-form select {{ min-height:40px; margin-top:0; padding:8px 10px; }}
+.expiry-form button {{ width:auto; white-space:nowrap; }}
 button:disabled {{ opacity:.55; cursor:not-allowed; }}
 .danger {{ background:var(--danger); }}
 .drop {{ border:2px dashed var(--line); border-radius:16px; padding:28px; text-align:center; margin:18px 0; }}
@@ -1490,9 +1617,32 @@ def simple_html(title, message):
     return page_html(title, body)
 
 
-def index_html(actor):
+def index_html(actor, files=None):
     csrf = html.escape(actor["csrf"])
     admin_link = '<p class="small"><a href="/admin">Buka admin panel</a></p>' if actor["kind"] == "admin" else ""
+    files = files or []
+    file_rows = []
+    for row in files:
+        downloads = f"{int(row['download_count'])}/{'∞' if int(row['max_downloads']) == 0 else int(row['max_downloads'])}"
+        link = f'<a href="/d/{quote(row["token"])}">link</a>' if row["status"] == "ready" else "-"
+        delete_action = ""
+        if row["status"] in ("ready", "uploading"):
+            delete_action = f'<form method="post" action="/my/files/{quote(row["upload_id"])}/delete" class="inline-form"><input type="hidden" name="csrf" value="{csrf}"><button class="danger inline-btn" type="submit">Hapus</button></form>'
+        file_rows.append(
+            f"<tr><td>{html.escape(row['filename'])}</td><td>{html.escape(upload_status_label(row))}</td><td>{format_bytes(row['size'])}</td><td>{downloads}</td><td>{html.escape(format_wib(row['created_at']))}<br><span class=\"small\">exp {html.escape(upload_expiry_label(row))}</span></td><td>{link}</td><td>{delete_action}</td></tr>"
+        )
+    if not file_rows:
+        file_rows.append('<tr><td colspan="7" class="muted">Belum ada file yang kamu upload.</td></tr>')
+    files_html = f"""
+      <h2>File saya</h2>
+      <p class="muted">Daftar file yang pernah kamu upload, termasuk history yang sudah expired atau dihapus.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nama</th><th>Status</th><th>Ukuran</th><th>Download</th><th>Dibuat / kedaluwarsa</th><th>Link</th><th>Aksi</th></tr></thead>
+          <tbody>{''.join(file_rows)}</tbody>
+        </table>
+      </div>
+    """
     body = f"""
     <main class="card">
       <p class="eyebrow">TempShare</p>
@@ -1538,6 +1688,7 @@ def index_html(actor):
       <progress id="progress" value="0" max="100" hidden></progress>
       <p id="status" class="small"></p>
       <div id="result" class="result"></div>
+      {files_html}
       <p class="small">Jangan upload file ilegal, berbahaya, atau melanggar hak orang lain. Link dapat dihapus sewaktu-waktu bila melanggar.</p>
     </main>
     <script>

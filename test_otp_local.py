@@ -113,6 +113,8 @@ try:
     req("POST", f"/api/uploads/{init['upload_id']}/chunks?offset=0", payload, {"Content-Type": "application/octet-stream"})
     status, _, body = req("POST", f"/api/uploads/{init['upload_id']}/complete")
     assert status == 200, body
+    status, url, body = req("GET", "/")
+    assert status == 200 and b"File saya" in body and b"otp.txt" in body and b"Aktif" in body
     admin_jar = http.cookiejar.CookieJar()
     admin_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(admin_jar))
     def admin_req(method, path, body=None, headers=None):
@@ -128,7 +130,14 @@ try:
             return e.code, e.geturl(), e.read()
     form = urllib.parse.urlencode({"username": "admin", "password": admin_password, "next": "/"}).encode()
     status, url, body = admin_req("POST", "/login", form, {"Content-Type": "application/x-www-form-urlencoded"})
-    assert status == 200 and b"otpuser" in body and b"Waktu daftar" in body and b"WIB" in body and b"tersimpan hash" in body
+    assert status == 200 and b"otpuser" in body and b"Waktu daftar" in body and b"WIB" in body and b"tersimpan hash" in body and b"Permanen" in body
+    csrf = re.search(rb'name="csrf" value="([^"]+)"', body).group(1).decode()
+    form = urllib.parse.urlencode({"csrf": csrf, "duration": "permanent"}).encode()
+    status, url, body = admin_req("POST", f"/admin/uploads/{init['upload_id']}/expiry", form, {"Content-Type": "application/x-www-form-urlencoded"})
+    assert status == 200 and url.endswith("/admin") and b"Permanen" in body
+    status, url, body = req("GET", "/")
+    assert status == 200 and b"otp.txt" in body and b"Permanen" in body
+    status, url, body = admin_req("GET", "/admin")
     csrf = re.search(rb'name="csrf" value="([^"]+)"', body).group(1).decode()
     user_id = re.search(rb'/admin/users/(\d+)/reset-password', body).group(1).decode()
     form = urllib.parse.urlencode({"csrf": csrf, "new_password": "new-password-456"}).encode()

@@ -60,7 +60,7 @@ try:
     assert b"admin-test.txt" in body
     form = urllib.parse.urlencode({"csrf": csrf}).encode()
     status, url, body = req("POST", f"/admin/delete/{init['upload_id']}", form, {"Content-Type": "application/x-www-form-urlencoded"})
-    assert status == 200 and url.endswith("/admin") and b"admin-test.txt" not in body
+    assert status == 200 and url.endswith("/admin") and b"admin-test.txt" in body and b"Dihapus" in body
     print("ADMIN LOCAL TEST OK")
 finally:
     proc.terminate()
