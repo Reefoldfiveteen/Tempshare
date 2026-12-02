@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.db
+.env
+*.env
+smtp.env
+data/
+files/
+tmp/
+*.log

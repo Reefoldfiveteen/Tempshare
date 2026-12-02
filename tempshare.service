@@ -1,0 +1,34 @@
+[Unit]
+Description=TempShare limited-public temporary file sharing
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tempshare
+Group=tempshare
+WorkingDirectory=/opt/tempshare
+ExecStart=/usr/bin/python3 /opt/tempshare/app.py
+Restart=on-failure
+RestartSec=3
+Environment=TEMPSHARE_HOST=127.0.0.1
+Environment=TEMPSHARE_PORT=8088
+Environment=TEMPSHARE_DATA_DIR=/var/lib/tempshare
+Environment=TEMPSHARE_MAX_FILE_BYTES=262144000
+Environment=TEMPSHARE_MAX_STORAGE_BYTES=16106127360
+Environment=TEMPSHARE_UPLOADS_PER_IP_HOUR=5
+Environment=TEMPSHARE_UPLOAD_BYTES_PER_IP_HOUR=1073741824
+EnvironmentFile=-/etc/tempshare/smtp.env
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tempshare
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target
