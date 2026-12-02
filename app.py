@@ -995,9 +995,12 @@ class TempShareHandler(BaseHTTPRequestHandler):
             progress = ""
             if row["status"] == "uploading":
                 progress = f"<br><span class=\"small\">{format_bytes(row['received'])} / {format_bytes(row['size'])}</span>"
-            share = f'<a href="/d/{quote(row["token"])}">link</a>' if row["status"] == "ready" else "-"
-            if row["status"] == "ready" and preview_mime(row["filename"]):
-                share += f'<br><a href="/preview/{quote(row["upload_id"])}" target="_blank">preview</a>'
+            copy_button = ""
+            file_actions = ""
+            if row["status"] == "ready":
+                copy_button = f'<button class="copy-btn" type="button" data-copy-link="/d/{quote(row["token"])}" aria-label="Salin link download" title="Salin link download"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>'
+                file_actions = f'<div class="file-actions"><a href="/d/{quote(row["token"])}">Download</a> {copy_button}</div>'
+            share = f'<a href="/d/{quote(row["token"])}">Download</a> {copy_button}' if row["status"] == "ready" else "-"
             owner = row["owner_email"] or "-"
             access = "login" if int(row["login_required"] or 0) else "publik"
             if row["status"] == "ready":
@@ -1030,14 +1033,14 @@ class TempShareHandler(BaseHTTPRequestHandler):
             rows_html.append(
                 f"""
                 <tr>
-                  <td>{html.escape(row['filename'])}{progress}</td>
-                  <td>{html.escape(owner)}<br><span class="small">{access}</span></td>
-                  <td>{format_bytes(row['size'])}</td>
-                  <td>{html.escape(upload_status_label(row))}</td>
-                  <td>{downloads}</td>
-                  <td>{html.escape(created)}<br><span class="small">exp {html.escape(expires)}</span></td>
-                  <td>{share}</td>
-                  <td>{expiry_action}</td>
+                  <td data-label="Nama">{html.escape(row['filename'])}{progress}{file_actions}</td>
+                  <td data-label="Owner">{html.escape(owner)}<br><span class="small">{access}</span></td>
+                  <td data-label="Ukuran">{format_bytes(row['size'])}</td>
+                  <td data-label="Status">{html.escape(upload_status_label(row))}</td>
+                  <td data-label="Download">{downloads}</td>
+                  <td data-label="Dibuat / kedaluwarsa">{html.escape(created)}<br><span class="small">exp {html.escape(expires)}</span></td>
+                  <td data-label="Link">{share}</td>
+                  <td data-label="Aksi">{expiry_action}</td>
                 </tr>
                 """
             )
@@ -1059,7 +1062,7 @@ class TempShareHandler(BaseHTTPRequestHandler):
             action_html += f'<form method="post" action="/admin/users/{int(user["id"])}/reset-password" class="reset-form"><input type="hidden" name="csrf" value="{csrf}"><input type="password" name="new_password" placeholder="Password baru" minlength="10" required><button class="inline-btn" type="submit">Reset password</button></form>'
             username_label = user["username"] or "-"
             users_html.append(
-                f"<tr><td>{html.escape(username_label)}<br><span class=\"small\">{html.escape(user['email'])}</span></td><td>{html.escape(user['status'])}</td><td><span class=\"small\">tersimpan hash, tidak bisa dilihat</span></td><td>{html.escape(created)}</td><td>{html.escape(last_login)}</td><td>{action_html}</td></tr>"
+                f"<tr><td data-label=\"User\">{html.escape(username_label)}<br><span class=\"small\">{html.escape(user['email'])}</span></td><td data-label=\"Status\">{html.escape(user['status'])}</td><td data-label=\"Password\"><span class=\"small\">tersimpan hash, tidak bisa dilihat</span></td><td data-label=\"Waktu daftar\">{html.escape(created)}</td><td data-label=\"Login terakhir\">{html.escape(last_login)}</td><td data-label=\"Aksi\">{action_html}</td></tr>"
             )
         if not users_html:
             users_html.append('<tr><td colspan="6" class="muted">Belum ada user terdaftar.</td></tr>')
@@ -1101,6 +1104,22 @@ class TempShareHandler(BaseHTTPRequestHandler):
             <button type="submit">Ganti password</button>
           </form>
         </main>
+        <script>
+          async function copyLink(btn) {{
+            const url = location.origin + btn.dataset.copyLink;
+            try {{ await navigator.clipboard.writeText(url); }} catch (err) {{
+              const ta = document.createElement('textarea');
+              ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+            }}
+            btn.classList.add('copied');
+            btn.title = 'Link tersalin';
+            setTimeout(() => {{ btn.classList.remove('copied'); btn.title = 'Salin link download'; }}, 1500);
+          }}
+          document.addEventListener('click', (event) => {{
+            const btn = event.target.closest('[data-copy-link]');
+            if (btn) copyLink(btn);
+          }});
+        </script>
         """
         return self.send_html(200, page_html("Admin panel", body))
 
@@ -1619,6 +1638,18 @@ button:disabled {{ opacity:.55; cursor:not-allowed; }}
 .drop {{ border:2px dashed var(--line); border-radius:16px; padding:28px; text-align:center; margin:18px 0; }}
 .drop.drag {{ border-color:var(--accent); }}
 .grid {{ display:grid; grid-template-columns:1fr 1fr; gap:14px; }}
+@media (max-width:760px) {{
+  .table-wrap {{ overflow:visible; border:0; border-radius:0; }}
+  table {{ min-width:0; }}
+  table, thead, tbody, tr, td {{ display:block; width:100%; }}
+  thead {{ display:none; }}
+  tr {{ border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:12px; background:rgba(127,127,127,.05); }}
+  td {{ border:0; padding:7px 0; }}
+  td::before {{ content:attr(data-label); display:block; color:var(--muted); font-size:12px; font-weight:700; margin-bottom:2px; }}
+  td[colspan]::before {{ content:none; }}
+  .expiry-form {{ flex-wrap:wrap; }}
+  .expiry-form select {{ flex:1 1 160px; }}
+}}
 @media (max-width:560px) {{ .grid {{ grid-template-columns:1fr; }} .card {{ padding:20px; border-radius:16px; }} h1 {{ font-size:26px; }} .otp-row {{ grid-template-columns:1fr; }} .otp-row button {{ width:100%; padding:13px 16px; }} .reset-form {{ flex-direction:column; }} .reset-form button {{ width:100%; }} }}
 progress {{ width:100%; height:14px; margin:14px 0 6px; }}
 .result {{ display:none; margin-top:18px; padding:16px; border:1px solid var(--line); border-radius:14px; overflow-wrap:anywhere; }}
@@ -1823,7 +1854,7 @@ def index_html(actor, files=None):
         if row["status"] in ("ready", "uploading"):
             delete_action = f'<form method="post" action="/my/files/{quote(row["upload_id"])}/delete" class="inline-form"><input type="hidden" name="csrf" value="{csrf}"><button class="danger inline-btn" type="submit">Hapus</button></form>'
         file_rows.append(
-            f"<tr><td>{html.escape(row['filename'])}{file_actions}</td><td>{html.escape(upload_status_label(row))}</td><td>{format_bytes(row['size'])}</td><td>{downloads}</td><td>{html.escape(format_wib(row['created_at']))}<br><span class=\"small\">exp {html.escape(upload_expiry_label(row))}</span></td><td>{link}</td><td>{delete_action}</td></tr>"
+            f"<tr><td data-label=\"Nama\">{html.escape(row['filename'])}{file_actions}</td><td data-label=\"Status\">{html.escape(upload_status_label(row))}</td><td data-label=\"Ukuran\">{format_bytes(row['size'])}</td><td data-label=\"Download\">{downloads}</td><td data-label=\"Dibuat / kedaluwarsa\">{html.escape(format_wib(row['created_at']))}<br><span class=\"small\">exp {html.escape(upload_expiry_label(row))}</span></td><td data-label=\"Link\">{link}</td><td data-label=\"Aksi\">{delete_action}</td></tr>"
         )
     if not file_rows:
         file_rows.append('<tr><td colspan="7" class="muted">Belum ada file yang kamu upload.</td></tr>')
