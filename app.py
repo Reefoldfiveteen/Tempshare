@@ -1604,6 +1604,7 @@ input.is-invalid {{ border-color:var(--danger) !important; box-shadow:0 0 0 3px 
 .password-status {{ min-height:20px; }}
 .password-status.valid {{ color:#86efac; }}
 .password-status.invalid {{ color:var(--danger); }}
+.file-actions {{ margin-top:6px; font-size:13px; font-weight:700; }}
 .reset-form {{ display:flex; gap:6px; margin-top:8px; }}
 .reset-form input {{ min-width:130px; }}
 .reset-form button {{ width:auto; white-space:nowrap; }}
@@ -1808,14 +1809,19 @@ def index_html(actor, files=None):
     file_rows = []
     for row in files:
         downloads = f"{int(row['download_count'])}/{'∞' if int(row['max_downloads']) == 0 else int(row['max_downloads'])}"
-        link = f'<a href="/d/{quote(row["token"])}">link</a>' if row["status"] == "ready" else "-"
-        if row["status"] == "ready" and preview_mime(row["filename"]):
-            link += f'<br><a href="/preview/{quote(row["upload_id"])}" target="_blank">preview</a>'
+        link = f'<a href="/d/{quote(row["token"])}">Download</a>' if row["status"] == "ready" else "-"
+        file_actions = ""
+        if row["status"] == "ready":
+            file_actions = f'<div class="file-actions"><a href="/d/{quote(row["token"])}">Download</a>'
+            if preview_mime(row["filename"]):
+                link += f'<br><a href="/preview/{quote(row["upload_id"])}" target="_blank">Preview</a>'
+                file_actions += f' · <a href="/preview/{quote(row["upload_id"])}" target="_blank">Preview</a>'
+            file_actions += "</div>"
         delete_action = ""
         if row["status"] in ("ready", "uploading"):
             delete_action = f'<form method="post" action="/my/files/{quote(row["upload_id"])}/delete" class="inline-form"><input type="hidden" name="csrf" value="{csrf}"><button class="danger inline-btn" type="submit">Hapus</button></form>'
         file_rows.append(
-            f"<tr><td>{html.escape(row['filename'])}</td><td>{html.escape(upload_status_label(row))}</td><td>{format_bytes(row['size'])}</td><td>{downloads}</td><td>{html.escape(format_wib(row['created_at']))}<br><span class=\"small\">exp {html.escape(upload_expiry_label(row))}</span></td><td>{link}</td><td>{delete_action}</td></tr>"
+            f"<tr><td>{html.escape(row['filename'])}{file_actions}</td><td>{html.escape(upload_status_label(row))}</td><td>{format_bytes(row['size'])}</td><td>{downloads}</td><td>{html.escape(format_wib(row['created_at']))}<br><span class=\"small\">exp {html.escape(upload_expiry_label(row))}</span></td><td>{link}</td><td>{delete_action}</td></tr>"
         )
     if not file_rows:
         file_rows.append('<tr><td colspan="7" class="muted">Belum ada file yang kamu upload.</td></tr>')
