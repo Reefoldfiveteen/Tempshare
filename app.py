@@ -1605,6 +1605,9 @@ input.is-invalid {{ border-color:var(--danger) !important; box-shadow:0 0 0 3px 
 .password-status.valid {{ color:#86efac; }}
 .password-status.invalid {{ color:var(--danger); }}
 .file-actions {{ margin-top:6px; font-size:13px; font-weight:700; }}
+.copy-btn {{ width:32px; height:32px; min-height:32px; padding:6px; margin-left:6px; vertical-align:middle; display:inline-flex; align-items:center; justify-content:center; }}
+.copy-btn svg {{ width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }}
+.copy-btn.copied {{ background:#14532d; }}
 .reset-form {{ display:flex; gap:6px; margin-top:8px; }}
 .reset-form input {{ min-width:130px; }}
 .reset-form button {{ width:auto; white-space:nowrap; }}
@@ -1809,14 +1812,13 @@ def index_html(actor, files=None):
     file_rows = []
     for row in files:
         downloads = f"{int(row['download_count'])}/{'∞' if int(row['max_downloads']) == 0 else int(row['max_downloads'])}"
-        link = f'<a href="/d/{quote(row["token"])}">Download</a>' if row["status"] == "ready" else "-"
+        copy_button = ""
+        if row["status"] == "ready":
+            copy_button = f'<button class="copy-btn" type="button" data-copy-link="/d/{quote(row["token"])}" aria-label="Salin link download" title="Salin link download"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>'
+        link = f'<a href="/d/{quote(row["token"])}">Download</a> {copy_button}' if row["status"] == "ready" else "-"
         file_actions = ""
         if row["status"] == "ready":
-            file_actions = f'<div class="file-actions"><a href="/d/{quote(row["token"])}">Download</a>'
-            if preview_mime(row["filename"]):
-                link += f'<br><a href="/preview/{quote(row["upload_id"])}" target="_blank">Preview</a>'
-                file_actions += f' · <a href="/preview/{quote(row["upload_id"])}" target="_blank">Preview</a>'
-            file_actions += "</div>"
+            file_actions = f'<div class="file-actions"><a href="/d/{quote(row["token"])}">Download</a> {copy_button}</div>'
         delete_action = ""
         if row["status"] in ("ready", "uploading"):
             delete_action = f'<form method="post" action="/my/files/{quote(row["upload_id"])}/delete" class="inline-form"><input type="hidden" name="csrf" value="{csrf}"><button class="danger inline-btn" type="submit">Hapus</button></form>'
@@ -1892,6 +1894,22 @@ def index_html(actor, files=None):
     const progress = document.getElementById('progress');
     const result = document.getElementById('result');
     let selected = null;
+    async function copyLink(btn) {{
+      const url = location.origin + btn.dataset.copyLink;
+      try {{
+        await navigator.clipboard.writeText(url);
+      }} catch (err) {{
+        const ta = document.createElement('textarea');
+        ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      }}
+      btn.classList.add('copied');
+      btn.title = 'Link tersalin';
+      setTimeout(() => {{ btn.classList.remove('copied'); btn.title = 'Salin link download'; }}, 1500);
+    }}
+    document.addEventListener('click', (event) => {{
+      const btn = event.target.closest('[data-copy-link]');
+      if (btn) copyLink(btn);
+    }});
     function setFile(file) {{
       selected = file;
       statusEl.textContent = file ? `Dipilih: ${{file.name}} (${{formatBytes(file.size)}})` : '';
@@ -1944,7 +1962,7 @@ def index_html(actor, files=None):
         const shareUrl = location.origin + done.share_path;
         const deleteUrl = location.origin + '/delete/' + init.delete_token;
         const accessNote = done.login_required ? '<br><span class="small">Penerima harus login sebagai user terdaftar.</span>' : '<br><span class="small">Link ini publik untuk siapa pun yang punya link.</span>';
-        result.innerHTML = `<strong>Link download:</strong><br><a href="${{shareUrl}}">${{shareUrl}}</a>${{accessNote}}<br><br><strong>Link hapus (simpan sendiri):</strong><br><a href="${{deleteUrl}}">${{deleteUrl}}</a>`;
+        result.innerHTML = `<strong>Link download:</strong><br><a href="${{shareUrl}}">${{shareUrl}}</a> <button class="copy-btn" type="button" data-copy-link="${{done.share_path}}" aria-label="Salin link download" title="Salin link download"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>${{accessNote}}<br><br><strong>Link hapus (simpan sendiri):</strong><br><a href="${{deleteUrl}}">${{deleteUrl}}</a>`;
         result.style.display = 'block';
         statusEl.textContent = 'Selesai. Link siap dibagikan.';
       }} catch (err) {{
